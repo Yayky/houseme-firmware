@@ -1,0 +1,11 @@
+# secrets — M17
+include/config.h
+*.local.h
+.env
+
+# build output
+.pio/
+.vscode/
+build/
+*.bin
+*.elf
