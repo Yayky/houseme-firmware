@@ -1,6 +1,7 @@
 """Take one JPEG from a VC0706/VC0703 serial camera (Adafruit/LinkSprite type).
 
 usage: python3 snap.py [port] [out.jpg] [size]   size: 640 | 320 | 160
+Without a size it keeps the current one (320x240 after power-up). 640x480 takes ~13 s at 38400 baud.
 """
 import sys, time, serial
 
@@ -18,7 +19,10 @@ def cmd(body, expect):
         raise SystemExit(f"camera refused {bytes(body).hex(' ')}: {r.hex(' ')}")
     return r
 
-cmd([0x31, 0x05, 0x04, 0x01, 0x00, 0x19, SIZE], 5)     # image size (RAM setting, no reset needed)
+if len(sys.argv) > 3:                                  # size only applies after a camera reset
+    cmd([0x31, 0x05, 0x04, 0x01, 0x00, 0x19, SIZE], 5)
+    cmd([0x26, 0x00], 5)
+    time.sleep(3); s.read(500)                         # skip the boot text ("VC0703 1.00 ... Init end")
 cmd([0x36, 0x01, 0x00], 5)                             # freeze frame = take picture
 n = int.from_bytes(cmd([0x34, 0x01, 0x00], 9)[5:9], "big")
 print(f"frame: {n} bytes")
