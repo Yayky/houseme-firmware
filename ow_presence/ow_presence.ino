@@ -1,5 +1,5 @@
-// Live DS18B20 presence check on G4, once a second. Wiggle wires and watch it flip.
-const int PIN = 4;
+// Live DS18B20 presence check on G13, once a second. Wiggle wires and watch it flip.
+const int PIN = 13;
 void setup() { Serial.begin(115200); delay(300); }
 void loop() {
   pinMode(PIN, INPUT_PULLUP);
