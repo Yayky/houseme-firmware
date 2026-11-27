@@ -81,7 +81,6 @@ void setup() {
   gpio_pullup_en((gpio_num_t)PIN_1W);   // weak internal pull-up, enough to test one probe without the 4.7k
   pinMode(PIN_LEAK_PWR, OUTPUT);
   digitalWrite(PIN_LEAK_PWR, LOW);
-  pinMode(PIN_R, OUTPUT); pinMode(PIN_G, OUTPUT); pinMode(PIN_B, OUTPUT);
 
   Serial.print("I2C scan:");
   for (uint8_t a = 1; a < 127; a++)
@@ -95,9 +94,11 @@ void setup() {
 
 void loop() {
   round_++;
-  const char *colour[] = {"RED", "GREEN", "BLUE"};
-  int c = (round_ - 1) % 3;
-  digitalWrite(PIN_R, c == 0); digitalWrite(PIN_G, c == 1); digitalWrite(PIN_B, c == 2);
+  // PWM mixes colours: purple = red at ~70 % + blue full
+  const char *colour[] = {"RED", "GREEN", "BLUE", "PURPLE"};
+  const uint8_t rgb[][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {180, 0, 255}};
+  int c = (round_ - 1) % 4;
+  analogWrite(PIN_R, rgb[c][0]); analogWrite(PIN_G, rgb[c][1]); analogWrite(PIN_B, rgb[c][2]);
   Serial.printf("\n--- round %d (%lus) ---\n", round_, millis() / 1000);
 
   if (bmeAddr) {
@@ -132,6 +133,6 @@ void loop() {
   digitalWrite(PIN_LEAK_PWR, LOW);
   line("LEAK", true, String(leak) + " / 4095  " + (leak > 1000 ? "WET" : "dry") + "  (dip the tip in water: number should jump)");
 
-  line("KY-016", true, String("should be ") + colour[c] + " now (cycles R -> G -> B each round)");
+  line("KY-016", true, String("should be ") + colour[c] + " now (cycles red -> green -> blue -> purple)");
   delay(2000);
 }
