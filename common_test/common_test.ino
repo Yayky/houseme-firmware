@@ -78,6 +78,7 @@ void setup() {
   Serial2.begin(9600, SERIAL_8N1, PIN_CO2_RX, PIN_CO2_TX);
   Serial2.setTimeout(300);
   ds.begin();
+  gpio_pullup_en((gpio_num_t)PIN_1W);   // weak internal pull-up, enough to test one probe without the 4.7k
   pinMode(PIN_LEAK_PWR, OUTPUT);
   digitalWrite(PIN_LEAK_PWR, LOW);
   pinMode(PIN_R, OUTPUT); pinMode(PIN_G, OUTPUT); pinMode(PIN_B, OUTPUT);
