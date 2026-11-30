@@ -310,7 +310,7 @@ static void camInit() {
 static void camSnap(const char *uid) {
   uint8_t r[9];
   if (!camCmd({0x36, 0x01, 0x00}, r, 5) || !camCmd({0x34, 0x01, 0x00}, r, 9)) {
-    Serial.println("camera: no answer (TX->G16, RX->G17, 5V, GND?)");
+    Serial.println("camera: no answer (grey V5, purple GND, brown G16, red G17?)");
     return;
   }
   uint32_t n = (uint32_t)r[5] << 24 | r[6] << 16 | r[7] << 8 | r[8];
@@ -487,7 +487,7 @@ void setup() {
 #endif
 #if HAS_CAMERA
   camInit();
-  report("CAMERA", camOk, "no answer: 5V, GND, camera TX -> G16, camera RX -> G17");
+  report("CAMERA", camOk, "no answer: grey V5, purple GND, brown (TX) G16, red (RX) G17");
 #endif
 #if HAS_DOOR
   digitalWrite(PIN_R, LOW); digitalWrite(PIN_G, LOW);
