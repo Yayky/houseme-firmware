@@ -330,7 +330,7 @@ static void camSnap(const char *uid) {
   }
   camCmd({0x36, 0x01, 0x03}, r, 5);                                     // back to live video
   good = good && jpg[0] == 0xFF && jpg[1] == 0xD8;
-  if (!good) Serial.printf("camera: picture failed (%u bytes announced)\n", n);
+  if (!good) Serial.printf("camera: picture failed (%lu bytes announced)\n", (unsigned long)n);
   else if (!mqtt.connected()) Serial.println("camera: picture taken but offline, not kept");
   else {
     String meta = head(clockSet() ? time(nullptr) : 0, millis() / 1000) +
@@ -343,7 +343,14 @@ static void camSnap(const char *uid) {
 }
 #endif
 
-// ------------------------------------------------------------------ card reader, door LEDs, buzzer
+// ------------------------------------------------------------------ door LED, card reader, buzzer
+#if HAS_DOOR
+// Common anode LEDs light when the pin is LOW, so the level is flipped for them.
+static void door(bool red, bool green) {
+  digitalWrite(PIN_R, red != DOOR_COMMON_ANODE ? HIGH : LOW);
+  digitalWrite(PIN_G, green != DOOR_COMMON_ANODE ? HIGH : LOW);
+}
+#endif
 #if HAS_RC522
 static void beep(int times, int ms) {
   for (int i = 0; i < times; i++) {
@@ -358,7 +365,7 @@ uint32_t doorUntil = 0;
 
 static void cardTick() {
   if (doorUntil && millis() > doorUntil) {
-    digitalWrite(PIN_R, LOW); digitalWrite(PIN_G, LOW);
+    door(false, false);
     doorUntil = 0;
   }
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
@@ -377,8 +384,7 @@ static void cardTick() {
   bool granted = false;
   for (const char *a : ALLOWED_UIDS) if (!strcasecmp(a, uid)) granted = true;
   Serial.printf("card %s %s\n", uid, granted ? "GRANTED" : "DENIED (add it to ALLOWED_UIDS in node_config.h)");
-  digitalWrite(PIN_G, granted ? HIGH : LOW);                       // decided here, not on the server
-  digitalWrite(PIN_R, granted ? LOW : HIGH);
+  door(!granted, granted);                                        // decided here, not on the server
   doorUntil = millis() + 2000;
   if (granted) beep(1, 120); else beep(3, 90);
 
@@ -470,7 +476,7 @@ void setup() {
 #if HAS_DOOR
   pinMode(PIN_R, OUTPUT);
   pinMode(PIN_G, OUTPUT);
-  digitalWrite(PIN_R, HIGH); digitalWrite(PIN_G, HIGH);    // lamp test: both on for a second
+  door(true, true);                                         // lamp test: red and green on for a second
 #endif
 #if HAS_BUZZER
   pinMode(PIN_BUZZER, OUTPUT);
@@ -490,7 +496,7 @@ void setup() {
   report("CAMERA", camOk, "no answer: grey V5, purple GND, brown (TX) G16, red (RX) G17");
 #endif
 #if HAS_DOOR
-  digitalWrite(PIN_R, LOW); digitalWrite(PIN_G, LOW);
+  door(false, false);
 #endif
 
   uint8_t mac[6];
@@ -541,7 +547,7 @@ void loop() {
 #if HAS_SOLAR
     sendSolar();
 #endif
-    if (!mqtt.connected()) Serial.printf("offline: %d readings stored, %u dropped\n", qLen, dropped);
+    if (!mqtt.connected()) Serial.printf("offline: %d readings stored, %lu dropped\n", qLen, (unsigned long)dropped);
   }
   flush();
 }

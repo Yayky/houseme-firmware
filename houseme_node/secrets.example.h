@@ -11,6 +11,8 @@
 
 #define MQTT_TLS    0                         // 1 = encrypted; then paste the broker's CA certificate below
 #define MQTT_CA_CERT ""
-// #define MQTT_CA_CERT "-----BEGIN CERTIFICATE-----\n" \
-//                      "....\n" \
-//                      "-----END CERTIFICATE-----\n"
+/* For TLS, replace the empty MQTT_CA_CERT above with the broker's CA certificate, e.g.
+#define MQTT_CA_CERT "-----BEGIN CERTIFICATE-----\n" \
+                     "....\n" \
+                     "-----END CERTIFICATE-----\n"
+*/

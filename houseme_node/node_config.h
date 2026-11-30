@@ -30,7 +30,8 @@
   #define NODE_TOPIC  "entrance"
   #define HAS_BME     1           // outdoor BME280
   #define HAS_RC522   1           // card reader, 3.3 V ONLY
-  #define HAS_DOOR    1           // plain red LED on G25, green LED on G26, 220 ohm each
+  #define HAS_DOOR    1           // 4-leg RGB LED: red leg on G25, green leg on G26, 220 ohm each
+  #define DOOR_COMMON_ANODE 0     // 0: longest leg to GND (common cathode). 1: longest leg to 3V3 (common anode)
   #define HAS_BUZZER  1           // KY-012 on G33
   #define HAS_SOLAR   1           // panel voltage via divider on G34
   #define HAS_CAMERA  1           // VC0706 serial camera on UART2 (G16/G17)
@@ -59,6 +60,9 @@
 #ifndef HAS_DOOR
 #define HAS_DOOR 0
 #endif
+#ifndef DOOR_COMMON_ANODE
+#define DOOR_COMMON_ANODE 0
+#endif
 #ifndef HAS_BUZZER
 #define HAS_BUZZER 0
 #endif
@@ -73,7 +77,7 @@
 const int PIN_SDA = 21, PIN_SCL = 22;
 const int PIN_1W = 4;
 const int PIN_LEAK_PWR = 32, PIN_ANALOG = 34;       // G34: leak reading (rooms, common) or solar (entrance)
-const int PIN_R = 25, PIN_G = 26, PIN_B = 27;       // entrance: G25 red LED, G26 green LED
+const int PIN_R = 25, PIN_G = 26, PIN_B = 27;       // entrance: G25 red leg, G26 green leg of the door LED
 const int PIN_PIR1 = 35, PIN_PIR2 = 13;
 const int PIN_UART_RX = 16, PIN_UART_TX = 17;       // device TX -> G16, device RX <- G17
 const int PIN_SS = 5, PIN_SCK = 18, PIN_MOSI = 23, PIN_MISO = 19, PIN_RST = 14;
