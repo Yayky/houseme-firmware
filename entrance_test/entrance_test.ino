@@ -7,6 +7,8 @@
 //   KY-012 buzzer   S G33
 //   Solar panel     divider tap -> G34 (panel V / 3), 220 ohm load
 //   Camera VC0706   brown (TX) -> G16, red (RX) -> G17, grey V5, purple GND, 38400 baud
+// To see a camera picture: close the serial monitor and run  python3 cam_view.py /dev/ttyUSB0
+// (it sends 'p'; the board answers "JPEG <n>\n", n raw JPEG bytes, then "\nEND\n").
 #include <Wire.h>
 #include <SPI.h>
 #include <Adafruit_BME280.h>
@@ -40,6 +42,40 @@ static int camCmd(std::initializer_list<uint8_t> body, uint8_t *r, size_t expect
   for (uint8_t b : body) cam.write(b);
   size_t n = cam.readBytes(r, expect);
   return (n == expect && r[0] == 0x76 && r[1] == 0 && r[3] == 0) ? (int)n : -(int)n;
+}
+
+// One camera picture to the laptop, read in 512-byte pieces and passed straight through.
+static void sendPicture() {
+  uint8_t r[16];
+  if (camCmd({0x36, 0x01, 0x00}, r, 5) < 0 || camCmd({0x34, 0x01, 0x00}, r, 9) < 0) {
+    Serial.println("JPEG 0");
+    Serial.println("END camera did not answer");
+    return;
+  }
+  uint32_t n = (uint32_t)r[5] << 24 | r[6] << 16 | r[7] << 8 | r[8];
+  Serial.printf("JPEG %lu\n", (unsigned long)n);
+  static uint8_t buf[512];
+  uint32_t failAt = 0xFFFFFFFF;
+  for (uint32_t addr = 0; addr < n;) {
+    uint32_t k = std::min<uint32_t>(sizeof buf, n - addr);
+    bool ok = failAt == 0xFFFFFFFF;
+    if (ok) {
+      while (cam.available()) cam.read();
+      uint8_t c[16] = {0x56, 0x00, 0x32, 0x0C, 0x00, 0x0A,
+                       (uint8_t)(addr >> 24), (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr,
+                       (uint8_t)(k >> 24), (uint8_t)(k >> 16), (uint8_t)(k >> 8), (uint8_t)k, 0x00, 0x0A};
+      cam.write(c, sizeof c);
+      uint8_t h[5];
+      ok = cam.readBytes(h, 5) == 5 && h[0] == 0x76 && cam.readBytes(buf, k) == k && cam.readBytes(h, 5) == 5;
+      if (!ok) failAt = addr;
+    }
+    if (!ok) memset(buf, 0, k);           // keep the byte count right so the laptop stays in step
+    Serial.write(buf, k);
+    addr += k;
+  }
+  camCmd({0x36, 0x01, 0x03}, r, 5);       // back to live video
+  if (failAt == 0xFFFFFFFF) Serial.println("\nEND");
+  else Serial.printf("\nEND camera stopped at byte %lu\n", (unsigned long)failAt);
 }
 
 void setup() {
@@ -125,5 +161,7 @@ void loop() {
     camCmd({0x36, 0x01, 0x03}, r, 5);   // back to live video
     line("CAMERA", true, verStr + "  " + frame);
   }
-  delay(2000);
+  // wait 2 s, but answer a picture request from cam_view.py straight away
+  for (uint32_t t0 = millis(); millis() - t0 < 2000; delay(20))
+    if (Serial.available() && Serial.read() == 'p') sendPicture();
 }
