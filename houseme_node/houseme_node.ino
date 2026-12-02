@@ -254,6 +254,8 @@ static void sendSolar() {
   uint32_t mv = 0;
   for (int i = 0; i < 32; i++) mv += analogReadMilliVolts(PIN_ANALOG);
   float v = mv / 32.0 / 1000.0 * SOLAR_DIVIDER;
+  // The ADC reads ~0.14 V for anything below ~0.15 V on the pin; treat that floor as no output.
+  if (v < 0.16 * SOLAR_DIVIDER) v = 0;
   Sample s = newSample(K_SOLAR);
   if (v >= 0 && v < 9) {
     s.v[0] = v;
@@ -346,9 +348,12 @@ static void camSnap(const char *uid) {
 // ------------------------------------------------------------------ door LED, card reader, buzzer
 #if HAS_DOOR
 // Common anode LEDs light when the pin is LOW, so the level is flipped for them.
+// Green is dimmed with PWM: at full power it outshines the red chip.
 static void door(bool red, bool green) {
-  digitalWrite(PIN_R, red != DOOR_COMMON_ANODE ? HIGH : LOW);
-  digitalWrite(PIN_G, green != DOOR_COMMON_ANODE ? HIGH : LOW);
+  int r = red ? 255 : 0, g = green ? DOOR_GREEN_LEVEL : 0;
+  if (DOOR_COMMON_ANODE) { r = 255 - r; g = 255 - g; }
+  analogWrite(PIN_R, r);
+  analogWrite(PIN_G, g);
 }
 #endif
 #if HAS_RC522

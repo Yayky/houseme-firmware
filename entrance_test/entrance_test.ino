@@ -14,7 +14,8 @@
 #include <Adafruit_BME280.h>
 #include <MFRC522.h>
 
-const bool LED_COMMON_ANODE = false;     // true if the LED test showed common anode
+const bool LED_COMMON_ANODE = false;     // tested: this LED is common cathode
+const int GREEN_LEVEL = 40;              // 0..255: the green chip is far brighter than red, so dim it
 const int PIN_R = 25, PIN_G = 26, PIN_BUZZ = 33, PIN_SOLAR = 34;
 const int PIN_SS = 5, PIN_RST = 14;
 
@@ -29,8 +30,10 @@ static void line(const char *name, bool ok, const String &detail) {
 }
 
 static void led(bool r, bool g) {
-  digitalWrite(PIN_R, r != LED_COMMON_ANODE ? HIGH : LOW);
-  digitalWrite(PIN_G, g != LED_COMMON_ANODE ? HIGH : LOW);
+  int rv = r ? 255 : 0, gv = g ? GREEN_LEVEL : 0;
+  if (LED_COMMON_ANODE) { rv = 255 - rv; gv = 255 - gv; }
+  analogWrite(PIN_R, rv);
+  analogWrite(PIN_G, gv);
 }
 
 static void beep(int ms) { digitalWrite(PIN_BUZZ, HIGH); delay(ms); digitalWrite(PIN_BUZZ, LOW); }
@@ -138,12 +141,18 @@ void loop() {
   beep(60);
   line("BUZZER", true, "should click/beep once per round");
 
-  // Solar: panel voltage = G34 voltage x 3, power into the 220 ohm load
+  // Solar: panel voltage = G34 voltage x 3, power into the 220 ohm load.
+  // The ESP32 ADC cannot read below about 0.15 V on the pin: it shows ~0.14 V for anything lower,
+  // which would look like a steady 0.43 V panel. So below that we say "under 0.45 V".
   uint32_t mv = 0;
   for (int i = 0; i < 32; i++) mv += analogReadMilliVolts(PIN_SOLAR);
-  float v = mv / 32.0 / 1000.0 * 3.0;
-  line("SOLAR", v > 0.05, String(v, 2) + " V  " + String(v * v / 220.0 * 1000.0, 1) +
-       " mW  (cover the panel: should drop; 0.00 = panel + not in f15 or divider loose)");
+  float pinV = mv / 32.0 / 1000.0, v = pinV * 3.0;
+  if (pinV < 0.16)
+    line("SOLAR", true, "under 0.45 V (too little light for the 220 ohm load, or G34 wire loose). "
+         "Hold a phone torch on the panel: the volts should jump");
+  else
+    line("SOLAR", true, String(v, 2) + " V  " + String(v * v / 220.0 * 1000.0, 1) +
+         " mW  (cover the panel: should drop)");
 
   // Camera: version string, then take a frame and read its size (no download)
   uint8_t r[24];

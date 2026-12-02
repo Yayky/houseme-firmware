@@ -31,7 +31,8 @@
   #define HAS_BME     1           // outdoor BME280
   #define HAS_RC522   1           // card reader, 3.3 V ONLY
   #define HAS_DOOR    1           // 4-leg RGB LED: red leg on G25, green leg on G26, 220 ohm each
-  #define DOOR_COMMON_ANODE 0     // 0: longest leg to GND (common cathode). 1: longest leg to 3V3 (common anode)
+  #define DOOR_COMMON_ANODE 0     // 0: longest leg to GND (common cathode, tested). 1: longest leg to 3V3 (common anode)
+  #define DOOR_GREEN_LEVEL 40     // green PWM 0..255; full green drowns out the red chip
   #define HAS_BUZZER  1           // KY-012 on G33
   #define HAS_SOLAR   1           // panel voltage via divider on G34
   #define HAS_CAMERA  1           // VC0706 serial camera on UART2 (G16/G17)
@@ -62,6 +63,9 @@
 #endif
 #ifndef DOOR_COMMON_ANODE
 #define DOOR_COMMON_ANODE 0
+#endif
+#ifndef DOOR_GREEN_LEVEL
+#define DOOR_GREEN_LEVEL 255
 #endif
 #ifndef HAS_BUZZER
 #define HAS_BUZZER 0
