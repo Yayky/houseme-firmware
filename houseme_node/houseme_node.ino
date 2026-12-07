@@ -23,8 +23,11 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <time.h>
+#include <sys/time.h>
 #include "node_config.h"
-#if __has_include("secrets.h")
+#if defined(HOUSEME_USB_TELEMETRY)
+#define MQTT_TLS 0
+#elif __has_include("secrets.h")
 #include "secrets.h"
 #else
 #error "Copy secrets.example.h to secrets.h and fill it in"
@@ -65,10 +68,11 @@ const char *const KIND_TOPIC[] = {TOPIC("climate"), TOPIC("leak"), TOPIC("solar"
 struct Sample {
   time_t ts;        // 0 = clock not set when it was taken
   uint32_t up;      // seconds since boot, sent instead when ts is unknown
+  uint32_t eventId; // links an entry event to its camera burst
   Kind kind;
   uint8_t ok;       // bit i set = v[i] passed its range check
   float v[4];
-  char uid[24];
+  char uid[30];
 };
 
 const int QCAP = 760;   // one hour: two readings per 10 s plus room for card swipes
@@ -77,6 +81,9 @@ int qHead = 0, qLen = 0;
 uint32_t dropped = 0;
 
 static bool clockSet() { return time(nullptr) > 1700000000; }
+#ifdef HOUSEME_USB_TELEMETRY
+static uint32_t lastUsbSync = 0;
+#endif
 
 static Sample newSample(Kind k) {
   Sample s = {};
@@ -129,6 +136,7 @@ static String toJson(const Sample &s) {
       break;
     case K_ENTRY:
       j += ",\"uid\":\"" + String(s.uid) + "\",\"granted\":" + (s.v[0] > 0 ? "true" : "false");
+      j += ",\"event_id\":" + String(s.eventId);
       break;
     case K_MOTION:
       j += ",\"motion\":true";
@@ -139,6 +147,16 @@ static String toJson(const Sample &s) {
 }
 
 static void flush() {
+#ifdef HOUSEME_USB_TELEMETRY
+  for (int n = 0; n < 20 && qLen && clockSet() && millis() - lastUsbSync < 3000; n++) {
+    Sample s = q[qHead];
+    if (!s.ts) s.ts = time(nullptr) - (millis() / 1000 - s.up);
+    String j = toJson(s);
+    Serial.printf("HOUSEME %s %s\n", KIND_TOPIC[s.kind], j.c_str());
+    qHead = (qHead + 1) % QCAP;
+    qLen--;
+  }
+#else
   for (int n = 0; n < 20 && qLen && mqtt.connected(); n++) {
     const Sample &s = q[qHead];
     String j = toJson(s);
@@ -147,6 +165,7 @@ static void flush() {
     qHead = (qHead + 1) % QCAP;
     qLen--;
   }
+#endif
 }
 
 // ------------------------------------------------------------------ lights
@@ -156,13 +175,21 @@ bool lightOn = false, lightShown = true;
 uint32_t lastMotion = 0;
 
 static void publishLight() {
+#ifdef HOUSEME_USB_TELEMETRY
+  if (!clockSet() || millis() - lastUsbSync >= 3000) return;
+#else
   if (!mqtt.connected()) return;
+#endif
   char hex[8];
   snprintf(hex, sizeof hex, "#%02x%02x%02x", rgb[0], rgb[1], rgb[2]);
   String j = head(clockSet() ? time(nullptr) : 0, millis() / 1000) +
              ",\"on\":" + (lightOn ? "true" : "false") + ",\"rgb\":\"" + hex + "\"}";
+#ifdef HOUSEME_USB_TELEMETRY
+  Serial.printf("HOUSEME %s %s\n", TOPIC("light"), j.c_str());
+#else
   mqtt.publish(TOPIC("light"), j.c_str(), true);
   Serial.printf("-> %s %s\n", TOPIC("light"), j.c_str());
+#endif
 }
 
 static void lightTick() {
@@ -271,12 +298,12 @@ static void sendSolar() {
 static void pirTick() {
   static bool was = false;
   static uint32_t lastEvent = 0;
-  bool now = digitalRead(PIN_PIR1) || digitalRead(PIN_PIR2);
+  bool now = digitalRead(PIN_PIR);
   if (now) {
     lastMotion = millis();
     if (!lightOn) { lightOn = true; lightShown = false; }   // no light sensor yet: always "dark enough"
   }
-  if (now && !was && millis() - lastEvent > 5000) {          // at most one event per 5 s
+  if (now && !was && (!lastEvent || millis() - lastEvent > 5000)) {
     push(newSample(K_MOTION));
     lastEvent = millis();
   }
@@ -286,6 +313,9 @@ static void pirTick() {
 
 // ------------------------------------------------------------------ camera (VC0706 on UART2)
 #if HAS_CAMERA
+#ifdef HOUSEME_USB_TELEMETRY
+#include <mbedtls/base64.h>
+#endif
 HardwareSerial &cam = Serial2;
 bool camOk = false;
 
@@ -308,15 +338,16 @@ static void camInit() {
   while (cam.available()) cam.read();
 }
 
-// Take one picture and send it. 320x240 is about 13 KB, ~3.5 s at 38400 baud.
-static void camSnap(const char *uid) {
+// Capture one JPEG. The caller owns the returned buffer.
+static uint8_t *camCapture(uint32_t &n) {
   uint8_t r[9];
-  if (!camCmd({0x36, 0x01, 0x00}, r, 5) || !camCmd({0x34, 0x01, 0x00}, r, 9)) {
-    Serial.println("camera: no answer (grey V5, purple GND, brown G16, red G17?)");
-    return;
+  if (!camCmd({0x36, 0x01, 0x00}, r, 5)) return nullptr;
+  if (!camCmd({0x34, 0x01, 0x00}, r, 9)) {
+    camCmd({0x36, 0x01, 0x03}, r, 5);
+    return nullptr;
   }
-  uint32_t n = (uint32_t)r[5] << 24 | r[6] << 16 | r[7] << 8 | r[8];
-  uint8_t *jpg = (n > 0 && n < 60000) ? (uint8_t *)malloc(n) : nullptr;
+  n = (uint32_t)r[5] << 24 | r[6] << 16 | r[7] << 8 | r[8];
+  uint8_t *jpg = (n >= 4 && n < 60000) ? (uint8_t *)malloc(n) : nullptr;
   bool good = jpg != nullptr;
   for (uint32_t addr = 0; good && addr < n;) {
     uint32_t k = std::min<uint32_t>(1024, n - addr);
@@ -331,8 +362,75 @@ static void camSnap(const char *uid) {
     addr += k;
   }
   camCmd({0x36, 0x01, 0x03}, r, 5);                                     // back to live video
-  good = good && jpg[0] == 0xFF && jpg[1] == 0xD8;
-  if (!good) Serial.printf("camera: picture failed (%lu bytes announced)\n", (unsigned long)n);
+  if (good && jpg[0] == 0xFF && jpg[1] == 0xD8) return jpg;
+  free(jpg);
+  return nullptr;
+}
+
+#ifdef HOUSEME_USB_TELEMETRY
+struct CameraFrame {
+  uint8_t *jpeg;
+  uint32_t bytes;
+  time_t timestamp;
+  uint32_t uptime;
+  uint32_t eventId;
+  uint8_t shot;
+};
+static QueueHandle_t cameraFrames;
+static QueueHandle_t cameraRequests;
+static TaskHandle_t cameraWorker;
+
+static void captureFrames(void *) {
+  for (;;) {
+    uint32_t eventId;
+    xQueueReceive(cameraRequests, &eventId, portMAX_DELAY);
+    const uint8_t shots = eventId ? 3 : 1;
+    for (uint8_t shot = 1; shot <= shots; shot++) {
+      CameraFrame frame = {};
+      frame.timestamp = clockSet() ? time(nullptr) : 0;
+      frame.uptime = millis() / 1000;
+      frame.eventId = eventId;
+      frame.shot = shot;
+      frame.jpeg = camCapture(frame.bytes);
+      if (frame.jpeg && xQueueSend(cameraFrames, &frame, pdMS_TO_TICKS(5000)) != pdTRUE) free(frame.jpeg);
+    }
+  }
+}
+
+static void usbCameraTick() {
+  if (!cameraWorker || !clockSet() || millis() - lastUsbSync >= 3000) return;
+  static uint32_t nextFrame = 0, offset = 0;
+  static CameraFrame frame = {};
+  if ((int32_t)(millis() - nextFrame) >= 0) {
+    nextFrame = millis() + 10000;
+    const uint32_t preview = 0;
+    if (!uxQueueMessagesWaiting(cameraRequests)) xQueueSend(cameraRequests, &preview, 0);
+  }
+  if (!frame.jpeg && xQueueReceive(cameraFrames, &frame, 0) == pdTRUE) {
+    offset = 0;
+    time_t ts = frame.timestamp ? frame.timestamp : time(nullptr) - (millis() / 1000 - frame.uptime);
+    String meta = head(ts, frame.uptime) + ",\"bytes\":" + String(frame.bytes);
+    if (frame.eventId) meta += ",\"event_id\":" + String(frame.eventId) + ",\"shot\":" + String(frame.shot);
+    meta += "}";
+    Serial.printf("HOUSEME_FRAME %s\n", meta.c_str());
+  }
+  if (!frame.jpeg || Serial.availableForWrite() < 80) return;
+  const size_t count = std::min<uint32_t>(48, frame.bytes - offset);
+  unsigned char encoded[65];
+  size_t encodedSize = 0;
+  mbedtls_base64_encode(encoded, sizeof encoded, &encodedSize, frame.jpeg + offset, count);
+  Serial.printf("HOUSEME_JPEG %.*s\n", (int)encodedSize, (const char *)encoded);
+  offset += count;
+  if (offset == frame.bytes) {
+    free(frame.jpeg);
+    frame.jpeg = nullptr;
+  }
+}
+#else
+static void camSnap(const char *uid) {
+  uint32_t n = 0;
+  uint8_t *jpg = camCapture(n);
+  if (!jpg) Serial.printf("camera: picture failed (%lu bytes announced)\n", (unsigned long)n);
   else if (!mqtt.connected()) Serial.println("camera: picture taken but offline, not kept");
   else {
     String meta = head(clockSet() ? time(nullptr) : 0, millis() / 1000) +
@@ -344,11 +442,11 @@ static void camSnap(const char *uid) {
   free(jpg);
 }
 #endif
+#endif
 
 // ------------------------------------------------------------------ door LED, card reader, buzzer
 #if HAS_DOOR
 // Common anode LEDs light when the pin is LOW, so the level is flipped for them.
-// Green is dimmed with PWM: at full power it outshines the red chip.
 static void door(bool red, bool green) {
   int r = red ? 255 : 0, g = green ? DOOR_GREEN_LEVEL : 0;
   if (DOOR_COMMON_ANODE) { r = 255 - r; g = 255 - g; }
@@ -367,20 +465,31 @@ static void beep(int times, int ms) {
 }
 
 uint32_t doorUntil = 0;
+bool closingBeepPending = false;
+uint8_t denialFlashes = 0;
+uint32_t nextDenialFlash = 0;
 
 static void cardTick() {
-  if (doorUntil && millis() > doorUntil) {
-    door(false, false);
+  if (denialFlashes && (int32_t)(millis() - nextDenialFlash) >= 0) {
+    door(--denialFlashes % 2 == 0, false);
+    nextDenialFlash += 120;
+  }
+  if (closingBeepPending && (int32_t)(millis() - (doorUntil - 250)) >= 0) {
+    closingBeepPending = false;
+    beep(1, 120);
+  }
+  if (doorUntil && (int32_t)(millis() - doorUntil) >= 0) {
+    door(true, false);
     doorUntil = 0;
   }
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
-  char uid[24] = "";
-  for (byte i = 0; i < rfid.uid.size && i < 7; i++)
+  char uid[30] = "";
+  for (byte i = 0; i < rfid.uid.size && i < 10; i++)
     snprintf(uid + strlen(uid), sizeof uid - strlen(uid), "%s%02X", i ? ":" : "", rfid.uid.uidByte[i]);
   rfid.PICC_HaltA();
   rfid.PCD_StopCrypto1();
 
-  static char lastUid[24];
+  static char lastUid[30];
   static uint32_t lastT = 0;
   if (!strcmp(uid, lastUid) && millis() - lastT < 3000) return;    // same card still held there
   strcpy(lastUid, uid);
@@ -390,16 +499,25 @@ static void cardTick() {
   for (const char *a : ALLOWED_UIDS) if (!strcasecmp(a, uid)) granted = true;
   Serial.printf("card %s %s\n", uid, granted ? "GRANTED" : "DENIED (add it to ALLOWED_UIDS in node_config.h)");
   door(!granted, granted);                                        // decided here, not on the server
-  doorUntil = millis() + 2000;
-  if (granted) beep(1, 120); else beep(3, 90);
+  doorUntil = granted ? lastT + 2000 : 0;
+  closingBeepPending = granted;
+  denialFlashes = granted ? 0 : 6;
+  nextDenialFlash = lastT + 120;
 
   Sample s = newSample(K_ENTRY);
+  s.eventId = esp_random();
+  if (!s.eventId) s.eventId = 1;
   strncpy(s.uid, uid, sizeof s.uid - 1);
   s.v[0] = granted;
   s.ok = 1;
   push(s);
+#if HAS_CAMERA && defined(HOUSEME_USB_TELEMETRY)
+  if (!granted && cameraWorker && xQueueSendToFront(cameraRequests, &s.eventId, 0) != pdTRUE)
+    Serial.println("camera: denial queue full");
+#endif
+  beep(1, 90);
   flush();
-#if HAS_CAMERA
+#if HAS_CAMERA && !defined(HOUSEME_USB_TELEMETRY)
   if (camOk) camSnap(uid);
 #endif
 }
@@ -409,6 +527,31 @@ static void cardTick() {
 String clientId;
 
 static void netTick() {
+#ifdef HOUSEME_USB_TELEMETRY
+  static char line[24];
+  static size_t length = 0;
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch == '\n') {
+      line[length] = '\0';
+      if (length == 18 && strncmp(line, "TIME ", 5) == 0) {
+        char *end;
+        long long epoch = strtoll(line + 5, &end, 10);
+        if (*end == '\0' && epoch > 1700000000000LL) {
+#if HAS_RGB
+          if (!clockSet() || millis() - lastUsbSync >= 3000) lightShown = false;
+#endif
+          timeval at = {epoch / 1000, (suseconds_t)(epoch % 1000 * 1000)};
+          settimeofday(&at, nullptr);
+          lastUsbSync = millis();
+        }
+      }
+      length = 0;
+    } else if (length < sizeof line - 1) {
+      line[length++] = ch;
+    }
+  }
+#else
   static wl_status_t last = WL_IDLE_STATUS;
   wl_status_t st = WiFi.status();
   if (st != last) {
@@ -440,6 +583,7 @@ static void netTick() {
   mqtt.subscribe(TOPIC("light/set"));
 #if HAS_RGB
   lightShown = false;          // re-announce the light state
+#endif
 #endif
 }
 
@@ -475,13 +619,12 @@ void setup() {
   report("KY-016", true, "");
 #endif
 #if HAS_PIR
-  pinMode(PIN_PIR1, INPUT);
-  pinMode(PIN_PIR2, INPUT);
+  pinMode(PIN_PIR, INPUT_PULLDOWN);
 #endif
 #if HAS_DOOR
   pinMode(PIN_R, OUTPUT);
   pinMode(PIN_G, OUTPUT);
-  door(true, true);                                         // lamp test: red and green on for a second
+  door(true, false);
 #endif
 #if HAS_BUZZER
   pinMode(PIN_BUZZER, OUTPUT);
@@ -499,11 +642,15 @@ void setup() {
 #if HAS_CAMERA
   camInit();
   report("CAMERA", camOk, "no answer: grey V5, purple GND, brown (TX) G16, red (RX) G17");
+#ifdef HOUSEME_USB_TELEMETRY
+  if (camOk) {
+    cameraFrames = xQueueCreate(1, sizeof(CameraFrame));
+    cameraRequests = xQueueCreate(4, sizeof(uint32_t));
+    if (cameraFrames && cameraRequests) xTaskCreate(captureFrames, "camera", 4096, nullptr, 1, &cameraWorker);
+  }
 #endif
-#if HAS_DOOR
-  door(false, false);
 #endif
-
+#ifndef HOUSEME_USB_TELEMETRY
   uint8_t mac[6];
   WiFi.macAddress(mac);
   char suffix[8];
@@ -520,6 +667,7 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.printf("wifi: joining \"%s\" (must be 2.4 GHz)\n", WIFI_SSID);
+#endif
 }
 
 // ------------------------------------------------------------------ main loop
@@ -552,7 +700,12 @@ void loop() {
 #if HAS_SOLAR
     sendSolar();
 #endif
+#ifndef HOUSEME_USB_TELEMETRY
     if (!mqtt.connected()) Serial.printf("offline: %d readings stored, %lu dropped\n", qLen, (unsigned long)dropped);
+#endif
   }
   flush();
+#if HAS_CAMERA && defined(HOUSEME_USB_TELEMETRY)
+  usbCameraTick();
+#endif
 }

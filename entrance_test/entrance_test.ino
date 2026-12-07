@@ -15,7 +15,7 @@
 #include <MFRC522.h>
 
 const bool LED_COMMON_ANODE = false;     // tested: this LED is common cathode
-const int GREEN_LEVEL = 40;              // 0..255: the green chip is far brighter than red, so dim it
+const int GREEN_LEVEL = 255;             // green PWM duty, 0..255
 const int PIN_R = 25, PIN_G = 26, PIN_BUZZ = 33, PIN_SOLAR = 34;
 const int PIN_SS = 5, PIN_RST = 14;
 
