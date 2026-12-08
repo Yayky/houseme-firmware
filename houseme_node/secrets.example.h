@@ -9,6 +9,13 @@
 #define MQTT_USER   ""                        // empty = no login
 #define MQTT_PASS   ""
 
+// One login per board for usb_relay.py (--node entrance / common). It uses these first,
+// then MQTT_USER/MQTT_PASS above, then asks.
+#define MQTT_USER_ENTRANCE  "houseme-entrance"
+#define MQTT_PASS_ENTRANCE  ""
+#define MQTT_USER_COMMON    "houseme-common"
+#define MQTT_PASS_COMMON    ""
+
 #define MQTT_TLS    0                         // 1 = encrypted; then paste the broker's CA certificate below
 #define MQTT_CA_CERT ""
 /* For TLS, replace the empty MQTT_CA_CERT above with the broker's CA certificate, e.g.

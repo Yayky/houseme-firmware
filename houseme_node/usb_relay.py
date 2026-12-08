@@ -48,22 +48,30 @@ def server_messages(node, kind, event, timestamp):
     return out
 
 
-PASSWORDS = Path.home() / ".config" / "houseme" / "mqtt-passwords"   # "username:password" per line, chmod 600
+SECRETS = Path(__file__).with_name("secrets.h")   # gitignored, same file the Wi-Fi build uses
 
 
-def mqtt_password(username):
-    """Password for username from PASSWORDS (outside the repo), else ask for it."""
+def secrets_h():
+    """The #define "..." values from secrets.h, or {} if there is none."""
     try:
-        if PASSWORDS.stat().st_mode & 0o077:
-            print(f"{PASSWORDS} is readable by other users: run  chmod 600 {PASSWORDS}", flush=True)
-        for line in PASSWORDS.read_text().splitlines():
-            name, sep, password = line.partition(":")
-            if sep and name.strip() == username:
-                print(f"Using the {username} password from {PASSWORDS}", flush=True)
-                return password.strip()
+        text = SECRETS.read_text()
     except FileNotFoundError:
-        pass
-    return getpass.getpass(f"MQTT password for {username}: ")
+        return {}
+    return dict(re.findall(r'^\s*#define\s+(\w+)\s+"([^"]*)"', text, re.M))
+
+
+def mqtt_login(username, node):
+    """(username, password): MQTT_USER_<NODE>/MQTT_PASS_<NODE> from secrets.h, then MQTT_USER/MQTT_PASS,
+    then ask. A --username given on the command line wins over the file's username."""
+    found = secrets_h()
+    for suffix in ([f"_{node.upper()}"] if node else []) + [""]:
+        user, password = found.get("MQTT_USER" + suffix), found.get("MQTT_PASS" + suffix)
+        if user and password and (username is None or username == user):
+            print(f"Using the {user} login from {SECRETS.name}", flush=True)
+            return user, password
+    if username is None:
+        return None, None
+    return username, getpass.getpass(f"MQTT password for {username}: ")
 
 
 def main():
@@ -73,7 +81,7 @@ def main():
     parser.add_argument("--port", type=int, help="Defaults to 8883 with TLS, 1883 with --plain-mqtt")
     parser.add_argument("--plain-mqtt", action="store_true", help="Connect without MQTT-layer TLS")
     parser.add_argument("--ca", help="PEM file for private broker CA")
-    parser.add_argument("--username", help="MQTT username. Password from ~/.config/houseme/mqtt-passwords, else asked.")
+    parser.add_argument("--username", help="MQTT username. Default and password come from secrets.h; asked if not there.")
     parser.add_argument("--node", choices=("room1", "common", "entrance"),
                         help="Relay only this node's messages and use its own outbound queue")
     parser.add_argument("--enroll", action="store_true", help="Add the next scanned card to the local firmware allowlist")
@@ -112,8 +120,9 @@ def main():
         )
         if not args.plain_mqtt:
             client.tls_set(ca_certs=args.ca)
-        if args.username:
-            client.username_pw_set(args.username, mqtt_password(args.username))
+        username, password = mqtt_login(args.username, args.node)
+        if username:
+            client.username_pw_set(username, password)
         client.connect_async(args.host, args.port)
         client.loop_start()
     else:
