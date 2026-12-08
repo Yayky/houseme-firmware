@@ -19,6 +19,34 @@ import serial
 
 TOPIC = re.compile(r"houseme/blockA/(room1|common|entrance)/(climate|leak|solar|entry|motion|light)")
 
+# The server's ingest takes one message per value, keyed by its sensor_id in Joensley's registry,
+# on houseme/esp32/<device>, e.g. {"sensor_id":15,"value":4.2,"timestamp":1796654524} (same as Room 1).
+DEVICE = {"common": "esp32_02", "entrance": "esp32_03"}
+SENSOR_IDS = {
+    ("common", "climate"): {"temp_c": 12, "rh_pct": 13, "pressure_hpa": 14},
+    ("common", "leak"): {"leak_raw": 20},
+    ("entrance", "climate"): {"temp_c": 15, "rh_pct": 16, "pressure_hpa": 17},
+    ("entrance", "solar"): {"panel_v": 25},
+}
+
+
+def server_messages(node, kind, event, timestamp):
+    """Registry-format copies of one reading: [(topic, payload), ...]; empty if nothing maps."""
+    fields = dict(SENSOR_IDS.get((node, kind), {}))
+    values = dict(event)
+    if (node, kind) == ("common", "light"):          # Lighting_Level %: lamp brightness, 0 when off
+        rgb = event.get("rgb") or [0, 0, 0]
+        values["level_pct"] = round(max(rgb) / 255 * 100) if event.get("on") else 0
+        fields["level_pct"] = 21
+    out = []
+    for field, sensor_id in fields.items():
+        value = values.get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            out.append((f"houseme/esp32/{DEVICE[node]}", json.dumps(
+                {"sensor_id": sensor_id, "value": round(float(value), 2), "timestamp": int(timestamp.timestamp())},
+                separators=(",", ":"))))
+    return out
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -189,7 +217,8 @@ def main():
                                 print(f"Access granted at {timestamp.isoformat()} (event {event_id})", flush=True)
                         if queue is not None:
                             with queue:
-                                queue.execute("INSERT INTO pending(topic, payload) VALUES (?, ?)", (topic, payload))
+                                queue.executemany("INSERT INTO pending(topic, payload) VALUES (?, ?)",
+                                                  [(topic, payload)] + server_messages(match[1], match[2], event, timestamp))
 
             if client is None:
                 continue
