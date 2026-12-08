@@ -48,6 +48,24 @@ def server_messages(node, kind, event, timestamp):
     return out
 
 
+PASSWORDS = Path.home() / ".config" / "houseme" / "mqtt-passwords"   # "username:password" per line, chmod 600
+
+
+def mqtt_password(username):
+    """Password for username from PASSWORDS (outside the repo), else ask for it."""
+    try:
+        if PASSWORDS.stat().st_mode & 0o077:
+            print(f"{PASSWORDS} is readable by other users: run  chmod 600 {PASSWORDS}", flush=True)
+        for line in PASSWORDS.read_text().splitlines():
+            name, sep, password = line.partition(":")
+            if sep and name.strip() == username:
+                print(f"Using the {username} password from {PASSWORDS}", flush=True)
+                return password.strip()
+    except FileNotFoundError:
+        pass
+    return getpass.getpass(f"MQTT password for {username}: ")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="ESP32 serial device")
@@ -55,7 +73,7 @@ def main():
     parser.add_argument("--port", type=int, help="Defaults to 8883 with TLS, 1883 with --plain-mqtt")
     parser.add_argument("--plain-mqtt", action="store_true", help="Connect without MQTT-layer TLS")
     parser.add_argument("--ca", help="PEM file for private broker CA")
-    parser.add_argument("--username", help="MQTT username. Prompts for password.")
+    parser.add_argument("--username", help="MQTT username. Password from ~/.config/houseme/mqtt-passwords, else asked.")
     parser.add_argument("--node", choices=("room1", "common", "entrance"),
                         help="Relay only this node's messages and use its own outbound queue")
     parser.add_argument("--enroll", action="store_true", help="Add the next scanned card to the local firmware allowlist")
@@ -95,7 +113,7 @@ def main():
         if not args.plain_mqtt:
             client.tls_set(ca_certs=args.ca)
         if args.username:
-            client.username_pw_set(args.username, getpass.getpass("MQTT password: "))
+            client.username_pw_set(args.username, mqtt_password(args.username))
         client.connect_async(args.host, args.port)
         client.loop_start()
     else:
