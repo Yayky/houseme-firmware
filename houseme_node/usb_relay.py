@@ -35,7 +35,11 @@ def server_messages(node, kind, event, timestamp):
     fields = dict(SENSOR_IDS.get((node, kind), {}))
     values = dict(event)
     if (node, kind) == ("common", "light"):          # Lighting_Level %: lamp brightness, 0 when off
-        rgb = event.get("rgb") or [0, 0, 0]
+        rgb = event.get("rgb")                       # "#rrggbb" from the firmware
+        if isinstance(rgb, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", rgb):
+            rgb = [int(rgb[i:i + 2], 16) for i in (1, 3, 5)]
+        if not (isinstance(rgb, list) and len(rgb) == 3 and all(isinstance(c, int) for c in rgb)):
+            rgb = [0, 0, 0]
         values["level_pct"] = round(max(rgb) / 255 * 100) if event.get("on") else 0
         fields["level_pct"] = 21
     out = []
