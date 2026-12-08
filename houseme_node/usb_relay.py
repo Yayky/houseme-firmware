@@ -31,7 +31,8 @@ SENSOR_IDS = {
 
 
 def server_messages(node, kind, event, timestamp):
-    """Registry-format copies of one reading: [(topic, payload), ...]; empty if nothing maps."""
+    """Registry-format copies of one reading: [(topic, payload[, delay_s]), ...]; empty if nothing maps.
+    A delay means "publish this that many seconds from now" (the door closing after a scan)."""
     fields = dict(SENSOR_IDS.get((node, kind), {}))
     values = dict(event)
     if (node, kind) == ("common", "light"):          # Lighting_Level %: lamp brightness, 0 when off
@@ -43,6 +44,17 @@ def server_messages(node, kind, event, timestamp):
         values["level_pct"] = round(max(rgb) / 255 * 100) if event.get("on") else 0
         fields["level_pct"] = 21
     out = []
+    if (node, kind) == ("entrance", "entry") and isinstance(event.get("granted"), bool):
+        # Door light and buzzer as the firmware drives them (houseme_node.ino cardTick): idle red = closed;
+        # a good card turns it green for 2 s and beeps, a refused card flashes red and beeps.
+        # Each step is (seconds after the scan, Red_LED 22, Green_LED 23, Buzzer 24).
+        t = int(timestamp.timestamp())
+        steps = [(0, 0, 1, 1), (2, 1, 0, 0)] if event["granted"] else [(0, 1, 0, 1), (1, 1, 0, 0)]
+        for delay, red, green, buzzer in steps:
+            for sensor_id, value in ((22, red), (23, green), (24, buzzer)):
+                out.append((f"houseme/esp32/{DEVICE[node]}", json.dumps(
+                    {"sensor_id": sensor_id, "value": value, "timestamp": t + delay}, separators=(",", ":")), delay))
+        return out
     for field, sensor_id in fields.items():
         value = values.get(field)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -135,6 +147,7 @@ def main():
     device = None
     retry_at = clock_at = 0.0
     inflight = None
+    later = []                      # (monotonic due time, topic, payload): door-closed values after a scan
     frame = None
     jpeg = bytearray()
     serial_buffer = b""
@@ -248,8 +261,19 @@ def main():
                                 print(f"Access granted at {timestamp.isoformat()} (event {event_id})", flush=True)
                         if queue is not None:
                             with queue:
-                                queue.executemany("INSERT INTO pending(topic, payload) VALUES (?, ?)",
-                                                  [(topic, payload)] + server_messages(match[1], match[2], event, timestamp))
+                                rows = [(topic, payload)]
+                                for message in server_messages(match[1], match[2], event, timestamp):
+                                    if len(message) == 3 and message[2] > 0:
+                                        later.append((time.monotonic() + message[2], message[0], message[1]))
+                                    else:
+                                        rows.append(message[:2])
+                                queue.executemany("INSERT INTO pending(topic, payload) VALUES (?, ?)", rows)
+
+            if queue is not None and later and later[0][0] <= time.monotonic():
+                due = [m for m in later if m[0] <= time.monotonic()]
+                later = [m for m in later if m[0] > time.monotonic()]
+                with queue:
+                    queue.executemany("INSERT INTO pending(topic, payload) VALUES (?, ?)", [m[1:] for m in due])
 
             if client is None:
                 continue
