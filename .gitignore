@@ -1,11 +1,16 @@
-# secrets — M17
-include/config.h
+# Passwords, Wi-Fi keys and card numbers: never commit (requirement M17)
+houseme_node/secrets.h
+houseme_node/allowed_cards.local.h
 *.local.h
 .env
 
-# build output
-.pio/
-.vscode/
+# Build output
 build/
 *.bin
 *.elf
+.pio/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
